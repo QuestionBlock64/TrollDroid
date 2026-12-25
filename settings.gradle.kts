@@ -23,5 +23,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "TrollDroid"
-include(":app")
- 
+include(":app", ":helper", ":common")

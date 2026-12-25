@@ -1,0 +1,4 @@
+-keep class com.trolldroid.common.ipc.ITrollHelperService { *; }
+-keep class com.trolldroid.common.ipc.ITrollHelperService$* { *; }
+-keep class com.trolldroid.common.ipc.CommandResult { *; }
+-keep class com.trolldroid.common.ipc.CommandResult$* { *; }

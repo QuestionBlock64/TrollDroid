@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Merged into :app and :helper -->
+    <uses-permission android:name="com.trolldroid.permission.BIND_HELPER" />
+    <queries>
+        <package android:name="com.trolldroid.helper" />
+    </queries>
+</manifest>
