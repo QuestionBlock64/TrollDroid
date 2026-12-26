@@ -17,37 +17,35 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,24 +58,28 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -86,11 +88,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.trolldroid.common.ipc.HelperClient
 import com.trolldroid.helper.ipc.HelperBinderHolder
 import java.io.File
-import kotlinx.coroutines.Dispatchers
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 private const val TROLLDROID_PACKAGE = "com.qb.trolldroid"
 
@@ -106,18 +109,17 @@ private enum class HelperPage(val title: String) {
     TEMPORARY_ROOT("Temporary root")
 }
 
-private interface TemporaryRootProvider {
+internal interface TemporaryRootProvider {
     val isAvailable: Boolean
     suspend fun isActive(): Boolean
     suspend fun requestTemporaryRoot(log: (String) -> Unit): Boolean
 }
 
-/** Extension point only. This build deliberately contains no temporary-root implementation. */
-private object DisabledTemporaryRootProvider : TemporaryRootProvider {
-    override val isAvailable: Boolean = false
-    override suspend fun isActive(): Boolean = false
-    override suspend fun requestTemporaryRoot(log: (String) -> Unit): Boolean = false
-}
+private data class RootProviderInfo(val title: String, val selectionReason: String)
+
+private fun rootProviderForDevice(isSamsung: Boolean): RootProviderInfo =
+    if (isSamsung) RootProviderInfo("Sesame (GhostLock) Temporary Root", "Samsung device")
+    else RootProviderInfo("DFRoot Temporary Root", "Non-Samsung device")
 
 private val HelperLightColorScheme = lightColorScheme(
     primary = Color(0xFF405F91),
@@ -195,12 +197,18 @@ private fun HelperScreen(onOpenDeveloperOptions: () -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val preferences = remember(context) { context.getSharedPreferences("wireless_adb", Context.MODE_PRIVATE) }
     val isSamsungDevice = Build.MANUFACTURER.equals("samsung", ignoreCase = true) ||
-        Build.BRAND.equals("samsung", ignoreCase = true)
+            Build.BRAND.equals("samsung", ignoreCase = true)
+    val selectedRootProvider = remember(isSamsungDevice) { rootProviderForDevice(isSamsungDevice) }
+    val temporaryRootProvider: TemporaryRootProvider = remember(context, isSamsungDevice) {
+        if (isSamsungDevice) RmgTemporaryRootProvider(context.applicationContext)
+        else DfRootTemporaryRootProvider(context.applicationContext)
+    }
+
     fun hasPairingKey(): Boolean =
         preferences.getBoolean("paired", false) && !preferences.getString("adbkey", null).isNullOrBlank()
 
     suspend fun detectRootType(): RootType = when {
-        DisabledTemporaryRootProvider.isActive() -> RootType.TEMPORARY
+        temporaryRootProvider.isActive() -> RootType.TEMPORARY
         detectPermanentRoot() -> RootType.PERMANENT
         else -> RootType.NONE
     }
@@ -212,13 +220,14 @@ private fun HelperScreen(onOpenDeveloperOptions: () -> Unit) {
     var rootType by remember { mutableStateOf(RootType.NONE) }
     var checkingRootType by remember { mutableStateOf(true) }
     var currentPage by remember { mutableStateOf(HelperPage.MAIN) }
-    var selectedRootProvider by remember { mutableStateOf("DFRoot Temporary Root") }
     var isRooting by remember { mutableStateOf(false) }
     val rootLogs = remember { mutableStateListOf<String>() }
     var pairAfterNotificationPermission by remember { mutableStateOf(false) }
     var notificationsAllowed by remember {
-        mutableStateOf(Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 33 ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
     }
 
     BackHandler(enabled = currentPage != HelperPage.MAIN) {
@@ -262,7 +271,7 @@ private fun HelperScreen(onOpenDeveloperOptions: () -> Unit) {
 
                     val connected = withContext(Dispatchers.IO) { HelperClient.connect(context) }
                     if (connected) {
-                        val result = HelperClient.installApk(apk)
+                        val result = withContext(Dispatchers.IO) { HelperClient.installApk(apk) }
                         check(result.isSuccess) {
                             result.stderr.ifBlank { result.stdout }.ifBlank { "Helper install command failed (${result.exitCode})." }
                         }
@@ -293,41 +302,37 @@ private fun HelperScreen(onOpenDeveloperOptions: () -> Unit) {
     }
 
     fun openTemporaryRoot() {
-        selectedRootProvider = if (isSamsungDevice) "Sesame (GhostLock) Temporary Root" else "DFRoot Temporary Root"
-        rootType = RootType.NONE
-        rootLogs.clear()
-        rootLogs += "Detected manufacturer: ${Build.MANUFACTURER.ifBlank { "Unknown" }}"
-        rootLogs += "Rooter: $selectedRootProvider"
-        rootLogs += "Checking current root status..."
         currentPage = HelperPage.TEMPORARY_ROOT
         checkingRootType = true
         scope.launch {
             try {
                 rootType = detectRootType()
-                rootLogs += "Root Type: ${rootType.label}"
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Exception) {
+            } catch (_: Exception) {
                 rootType = RootType.NONE
-                rootLogs += "Root check failed: ${error.message ?: error.javaClass.simpleName}"
             } finally {
                 checkingRootType = false
-            }
-            if (!DisabledTemporaryRootProvider.isAvailable) {
-                rootLogs += "Temporary-root provider is not configured in this build. No exploit was started."
             }
         }
     }
 
     fun startTemporaryRoot() {
-        if (isRooting || !DisabledTemporaryRootProvider.isAvailable) return
+        if (isRooting || !temporaryRootProvider.isAvailable) return
         isRooting = true
+        rootLogs.clear()
         scope.launch {
-            rootLogs += "Starting $selectedRootProvider..."
+            rootLogs += "Starting ${selectedRootProvider.title}..."
+            val output = Channel<String>(Channel.UNLIMITED)
+            val logJob = launch {
+                for (message in output) rootLogs += message
+            }
             try {
-                val acquired = DisabledTemporaryRootProvider.requestTemporaryRoot { message ->
-                    scope.launch { rootLogs += message }
+                val acquired = temporaryRootProvider.requestTemporaryRoot { message ->
+                    output.trySend(message)
                 }
+                output.close()
+                logJob.join()
                 if (acquired) {
                     rootType = RootType.TEMPORARY
                     rootLogs += "Temporary root was issued."
@@ -339,6 +344,7 @@ private fun HelperScreen(onOpenDeveloperOptions: () -> Unit) {
             } catch (error: Exception) {
                 rootLogs += "Rooting failed: ${error.message ?: error.javaClass.simpleName}"
             } finally {
+                output.close()
                 isRooting = false
             }
         }
@@ -353,7 +359,9 @@ private fun HelperScreen(onOpenDeveloperOptions: () -> Unit) {
                     if (HelperClient.connect(context)) HelperClient.getUid() else -1
                 }
                 if (helperUid == 2000) {
-                    val result = HelperClient.execShell("pm uninstall --user current $TROLLDROID_PACKAGE")
+                    val result = withContext(Dispatchers.IO) {
+                        HelperClient.execShell("pm uninstall --user current $TROLLDROID_PACKAGE")
+                    }
                     if (result.isSuccess) {
                         trollDroidVersion = null
                         return@launch
@@ -431,239 +439,239 @@ private fun HelperScreen(onOpenDeveloperOptions: () -> Unit) {
                     animationSpec = tween(260),
                     initialOffsetX = { width -> if (goingBack) -width else width }
                 ) + fadeIn(animationSpec = tween(220))) togetherWith
-                    (slideOutHorizontally(
-                        animationSpec = tween(260),
-                        targetOffsetX = { width -> if (goingBack) width else -width }
-                    ) + fadeOut(animationSpec = tween(180)))
+                        (slideOutHorizontally(
+                            animationSpec = tween(260),
+                            targetOffsetX = { width -> if (goingBack) width else -width }
+                        ) + fadeOut(animationSpec = tween(180)))
             },
             label = "helper_page_transition"
         ) { page ->
-        when (page) {
-            HelperPage.MAIN -> LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = innerPadding.calculateTopPadding() + 8.dp,
-                    bottom = innerPadding.calculateBottomPadding() + 24.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item { SectionTitle("INFO") }
-                item {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                        Column {
-                            ListItem(
-                                headlineContent = { Text("TrollDroid") },
-                                trailingContent = {
-                                    Text(
-                                        trollDroidVersion ?: "Not Installed",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                },
-                                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            ListItem(
-                                headlineContent = { Text("Root Type") },
-                                trailingContent = {
-                                    Text(
-                                        if (checkingRootType) "Checking..." else rootType.label,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                },
-                                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                            )
-                        }
-                    }
-                }
-                item {
-                    if (trollDroidVersion == null) {
-                        TextButton(
-                            onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) },
-                            enabled = !installing,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (installing) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            else Text("Install TrollDroid")
-                        }
-                    } else {
-                        Column {
-                            TextButton(onClick = ::refreshAppRegistrations, modifier = Modifier.fillMaxWidth()) {
-                                Text("Refresh App Registrations")
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            TextButton(
-                                onClick = { showUninstallTrollDroidDialog = true },
-                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Uninstall TrollDroid")
-                            }
-                        }
-                    }
-                }
-                operationMessage?.let { message ->
-                    item { Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
-                item { SectionTitle("ACCESS") }
-                item {
-                    Button(onClick = { currentPage = HelperPage.ADB_LOOPBACK }, modifier = Modifier.fillMaxWidth()) {
-                        Text("ADB LoopBack")
-                    }
-                }
-                item {
-                    OutlinedButton(onClick = ::openTemporaryRoot, modifier = Modifier.fillMaxWidth()) {
-                        Text("Temporary Root")
-                    }
-                }
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp),
-                        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            "Powered by diabl0w DFRoot, Haoyu-UT Sesame (GhostLock) & ADB Shell Bootstrap",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            "© 2026 QuestionBlock64",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            HelperPage.ADB_LOOPBACK -> Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    ListItem(
-                        headlineContent = { Text("Server status") },
-                        supportingContent = {
-                            Text(if (running) "Connected as UID 2000" else status)
-                        },
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                    )
-                }
-                Text(
-                    "Connect your phone to itself to get Shell (UID 2000) entitlements via Wireless Debugging" +
-                        if (isSamsungDevice) ", make sure Auto Blocker is disabled for Wireless Debugging to be on." else ".",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (hasPairingKey() || running) {
-                    Button(onClick = ::startMonitor, modifier = Modifier.fillMaxWidth()) {
-                        Text("Start or reconnect")
-                    }
-                } else {
-                    Button(
-                        onClick = {
-                            if (notificationsAllowed) startPairing()
-                            else {
-                                pairAfterNotificationPermission = true
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Pair") }
-                }
-            }
-
-            HelperPage.TEMPORARY_ROOT -> {
-                val rootLogState = rememberLazyListState()
-                LaunchedEffect(rootLogs.size) {
-                    if (rootLogs.isNotEmpty()) rootLogState.animateScrollToItem(rootLogs.lastIndex)
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+            when (page) {
+                HelperPage.MAIN -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = innerPadding.calculateTopPadding() + 8.dp,
+                        bottom = innerPadding.calculateBottomPadding() + 24.dp
+                    ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                selectedRootProvider,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = ::startTemporaryRoot,
-                        enabled = !isRooting && DisabledTemporaryRootProvider.isAvailable,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                        ) {
-                            Text(if (isRooting) "Exploiting..." else "Root")
-                            if (isRooting) {
-                                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
+                    item { SectionTitle("INFO") }
+                    item {
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                            Column {
+                                ListItem(
+                                    headlineContent = { Text("TrollDroid") },
+                                    trailingContent = {
+                                        Text(
+                                            trollDroidVersion ?: "Not Installed",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                ListItem(
+                                    headlineContent = { Text("Root Type") },
+                                    trailingContent = {
+                                        Text(
+                                            if (checkingRootType) "Checking..." else rootType.label,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                                 )
                             }
                         }
                     }
-                    if (!DisabledTemporaryRootProvider.isAvailable) {
-                        Text(
-                            "No temporary-root provider is configured in this build.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    SectionTitle("ROOT LOG")
-                    Card(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                    ) {
-                        LazyColumn(
-                            state = rootLogState,
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (rootLogs.isEmpty()) {
-                                item { Text("Root activity will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                            } else {
-                                items(rootLogs) { line ->
-                                    Text(line, style = MaterialTheme.typography.bodySmall)
+                    item {
+                        if (trollDroidVersion == null) {
+                            TextButton(
+                                onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) },
+                                enabled = !installing,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (installing) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else Text("Install TrollDroid")
+                            }
+                        } else {
+                            Column {
+                                TextButton(onClick = ::refreshAppRegistrations, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Refresh App Registrations")
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                TextButton(
+                                    onClick = { showUninstallTrollDroidDialog = true },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Uninstall TrollDroid")
                                 }
                             }
                         }
                     }
+                    operationMessage?.let { message ->
+                        item { Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                    item { SectionTitle("ACCESS") }
+                    item {
+                        Button(onClick = { currentPage = HelperPage.ADB_LOOPBACK }, modifier = Modifier.fillMaxWidth()) {
+                            Text("ADB LoopBack")
+                        }
+                    }
+                    item {
+                        OutlinedButton(onClick = ::openTemporaryRoot, modifier = Modifier.fillMaxWidth()) {
+                            Text("Temporary Root")
+                        }
+                    }
+                    item {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "Powered by diabl0w DFRoot, Haoyu-UT Sesame (GhostLock) & ADB Shell Bootstrap",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "© 2026 QuestionBlock64",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                HelperPage.ADB_LOOPBACK -> Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                        ListItem(
+                            headlineContent = { Text("Server status") },
+                            supportingContent = {
+                                Text(if (running) "Connected as UID 2000" else status)
+                            },
+                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        )
+                    }
                     Text(
-                        text = buildAnnotatedString {
-                            append("Powered by ")
-                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                                append("CVE-2026-43284 & CVE-2026-43499")
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
+                        "Connect your phone to itself to get Shell (UID 2000) entitlements via Wireless Debugging" +
+                                if (isSamsungDevice) ", make sure Auto Blocker is disabled for Wireless Debugging to be on." else ".",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (hasPairingKey() || running) {
+                        Button(onClick = ::startMonitor, modifier = Modifier.fillMaxWidth()) {
+                            Text("Start or reconnect")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                if (notificationsAllowed) startPairing()
+                                else {
+                                    pairAfterNotificationPermission = true
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Pair") }
+                    }
+                }
+
+                HelperPage.TEMPORARY_ROOT -> {
+                    val rootLogState = rememberLazyListState()
+                    LaunchedEffect(rootLogs.size) {
+                        if (rootLogs.isNotEmpty()) rootLogState.animateScrollToItem(rootLogs.lastIndex)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    selectedRootProvider.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = ::startTemporaryRoot,
+                            enabled = !isRooting && temporaryRootProvider.isAvailable,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(if (isRooting) "Exploiting..." else "Root")
+                                if (isRooting) {
+                                    Spacer(Modifier.weight(1f))
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                        }
+                        if (!temporaryRootProvider.isAvailable) {
+                            Text(
+                                "Selected for: ${selectedRootProvider.selectionReason}. Device compatibility is unverified. Provider integration is unavailable in this build.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        SectionTitle("ROOT LOG")
+                        Card(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        ) {
+                            LazyColumn(
+                                state = rootLogState,
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (rootLogs.isEmpty()) {
+                                    item { Text("Root activity will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                } else {
+                                    items(rootLogs) { line ->
+                                        Text(line, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = buildAnnotatedString {
+                                append("Powered by ")
+                                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                                    append("CVE-2026-43284 & CVE-2026-43499")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
-        }
         }
     }
 

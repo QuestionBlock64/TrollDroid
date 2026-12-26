@@ -24,3 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "TrollDroid"
 include(":app", ":helper", ":common")
+include(":rooters:DFRoot")
+include(":rooters:Sesame", ":rooters:Sesame:app", ":rooters:Sesame:profile-core")

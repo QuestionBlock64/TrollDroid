@@ -12,6 +12,11 @@
             <option value="$PROJECT_DIR$/app" />
             <option value="$PROJECT_DIR$/common" />
             <option value="$PROJECT_DIR$/helper" />
+            <option value="$PROJECT_DIR$/rooters" />
+            <option value="$PROJECT_DIR$/rooters/DFRoot" />
+            <option value="$PROJECT_DIR$/rooters/Sesame" />
+            <option value="$PROJECT_DIR$/rooters/Sesame/app" />
+            <option value="$PROJECT_DIR$/rooters/Sesame/profile-core" />
           </set>
         </option>
       </GradleProjectSettings>
